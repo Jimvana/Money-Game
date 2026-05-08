@@ -1,0 +1,628 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Our Money Guy</title>
+    <link rel="stylesheet" href="/styles.css?v=income-mute">
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="side-nav">
+        <div>
+          <p class="eyebrow">Household assistant</p>
+          <h1>Our Money Guy</h1>
+        </div>
+        <div class="mode-switch" aria-label="Display mode">
+          <button id="seriousModeButton" class="mode-button active" type="button">Serious</button>
+          <button id="gameModeButton" class="mode-button" type="button">Game</button>
+        </div>
+        <nav>
+          <button data-view="overview" class="nav-button active">Overview</button>
+          <button data-view="empire" class="nav-button game-nav">Empire</button>
+          <button data-view="onboarding" class="nav-button">Onboarding</button>
+          <button data-view="debts" class="nav-button">Debts</button>
+          <button data-view="bills" class="nav-button">Bills</button>
+          <button data-view="creditors" class="nav-button">Creditors</button>
+          <button data-view="emails" class="nav-button">Emails</button>
+          <button data-view="audits" class="nav-button">Audits</button>
+        </nav>
+        <section class="quest-panel side-quest">
+          <div>
+            <p class="eyebrow">Next quest</p>
+            <h3 id="empireQuestTitle">Start the park</h3>
+            <p id="empireQuestText">Add income, outgoings, and debts to turn your budget into a playable map.</p>
+          </div>
+          <div class="quest-meter" aria-label="Quest progress">
+            <span id="empireQuestFill"></span>
+          </div>
+        </section>
+      </aside>
+
+      <main>
+        <section id="overview" class="view active">
+          <div class="page-header">
+            <div>
+              <p class="eyebrow">Live affordability</p>
+              <h2>Financial snapshot</h2>
+            </div>
+            <button id="refreshButton" class="primary-button">Update finances</button>
+          </div>
+
+          <div class="metric-grid">
+            <div class="metric">
+              <span>LLM</span>
+              <strong id="metricLlm">Checking</strong>
+            </div>
+            <div class="metric">
+              <span>Monthly income</span>
+              <strong id="metricIncome">GBP 0.00</strong>
+            </div>
+            <div class="metric">
+              <span>Monthly outgoings</span>
+              <strong id="metricExpenses">GBP 0.00</strong>
+            </div>
+            <div class="metric">
+              <span>Debt balance</span>
+              <strong id="metricDebt">GBP 0.00</strong>
+            </div>
+            <div class="metric">
+              <span>Plan budget</span>
+              <strong id="metricPlan">GBP 0.00</strong>
+            </div>
+          </div>
+
+          <div class="analytics-grid">
+            <section class="panel">
+              <h3>Monthly flow</h3>
+              <canvas id="cashflowChart" width="640" height="260"></canvas>
+            </section>
+            <section class="panel">
+              <h3>Debt-free projection</h3>
+              <div class="projection">
+                <strong id="debtFreeDate">No projection yet</strong>
+                <span id="debtFreeText">Add income, expenses, and creditor balances to calculate a timeline.</span>
+              </div>
+              <div class="goal-bar">
+                <span id="goalFill"></span>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <section id="empire" class="view">
+          <section class="empire-stage" aria-label="Finance empire board">
+            <div class="empire-map">
+              <div class="page-header game-header map-overlay title-overlay">
+                <div>
+                  <p class="eyebrow">Game mode</p>
+                  <h2>Money Park Empire</h2>
+                </div>
+                <button id="empireRefreshButton" class="primary-button">Rebuild park</button>
+              </div>
+              <div class="game-status-strip map-overlay status-overlay" aria-label="Empire status">
+                <div>
+                  <span>Park rank</span>
+                  <strong id="empireRank">Rank 1</strong>
+                </div>
+                <div>
+                  <span>Monthly coins</span>
+                  <strong id="empireCoins">GBP 0.00</strong>
+                </div>
+                <div>
+                  <span>Running costs</span>
+                  <strong id="empireCosts">GBP 0.00</strong>
+                </div>
+                <div>
+                  <span>Debt villains</span>
+                  <strong id="empireVillains">0</strong>
+                </div>
+              </div>
+              <div class="map-toolbar map-overlay controls-overlay" aria-label="Map controls">
+                <button id="zoomOutButton" class="map-control" type="button">-</button>
+                <input id="mapZoom" type="range" min="60" max="150" value="85" step="5" aria-label="Map zoom">
+                <button id="zoomInButton" class="map-control" type="button">+</button>
+                <button id="resetMapButton" class="map-control wide" type="button">Reset</button>
+              </div>
+              <section class="timeline-panel map-overlay timeline-overlay" aria-label="Timeline forecast">
+                <header>
+                  <div>
+                    <p class="eyebrow">Timeline</p>
+                    <h3 id="timelineMonthLabel">Today</h3>
+                  </div>
+                  <strong id="timelineDebtRemaining">GBP 0.00</strong>
+                </header>
+                <div class="timeline-track">
+                  <input id="timelineMonths" type="range" min="0" max="60" value="0" step="1" aria-label="Skip months ahead">
+                  <span id="timelineFill" aria-hidden="true"></span>
+                </div>
+                <div class="timeline-actions" aria-label="Timeline shortcuts">
+                  <button type="button" data-skip-months="0">Now</button>
+                  <button type="button" data-skip-months="3">3m</button>
+                  <button type="button" data-skip-months="6">6m</button>
+                  <button type="button" data-skip-months="12">1y</button>
+                  <button type="button" data-skip-months="24">2y</button>
+                </div>
+                <dl class="timeline-stats">
+                  <div>
+                    <dt>Debt cleared</dt>
+                    <dd id="timelineDebtCleared">GBP 0.00</dd>
+                  </div>
+                  <div>
+                    <dt>Cash kept</dt>
+                    <dd id="timelineCashKept">GBP 0.00</dd>
+                  </div>
+                </dl>
+              </section>
+              <div class="empire-viewport" id="empireViewport">
+                <div class="empire-world" id="empireWorld">
+                  <div class="empire-board" id="empireBoard"></div>
+                  <div id="moneyWorkers" class="money-workers" aria-hidden="true"></div>
+                  <div id="bankerWorkers" class="banker-workers" aria-hidden="true"></div>
+                  <section class="outside-zone" aria-label="Outside the park money route">
+                    <aside class="cost-office-yard outside-stop" aria-label="Outgoing costs outside the park">
+                      <header>
+                        <span>Outside the park</span>
+                        <strong>Cost offices</strong>
+                        <em><b id="costOfficeTotal">GBP 0.00</b> monthly costs</em>
+                      </header>
+                      <div id="costOfficeList" class="cost-office-list"></div>
+                    </aside>
+                    <aside class="bank-yard outside-stop" aria-label="Bank">
+                      <header>
+                        <span>After costs</span>
+                        <strong>Bank</strong>
+                      </header>
+                      <div class="bank-building">
+                        <span class="bank-sprite" aria-hidden="true"></span>
+                        <div class="bank-copy">
+                          <span>Remaining</span>
+                          <strong id="bankBalance">GBP 0.00</strong>
+                          <em>monthly after cost offices</em>
+                        </div>
+                      </div>
+                    </aside>
+                    <span class="personal-road" aria-hidden="true"></span>
+                    <aside class="personal-yard outside-stop" aria-label="Personal money left after debt payments">
+                      <header>
+                        <span>After debt payments</span>
+                        <strong>Personal</strong>
+                      </header>
+                      <div class="personal-card">
+                        <div class="personal-icon" aria-hidden="true"></div>
+                        <div class="personal-copy">
+                          <span>Left for you</span>
+                          <strong id="personalBalance">GBP 0.00</strong>
+                          <em>monthly after debt offices</em>
+                        </div>
+                      </div>
+                    </aside>
+                    <aside class="debt-office-yard outside-stop" aria-label="Debt offices">
+                      <header>
+                        <span>Final stop</span>
+                        <strong>Debt offices</strong>
+                        <em><b id="debtOfficePayments">GBP 0.00</b> monthly payments</em>
+                      </header>
+                      <div id="debtOfficeList" class="cost-office-list debt-office-list"></div>
+                    </aside>
+                  </section>
+                </div>
+              </div>
+              <aside class="build-panel map-overlay build-overlay">
+                <header>
+                  <div>
+                    <p class="eyebrow">Build menu</p>
+                    <h3>Finance upgrades</h3>
+                  </div>
+                  <span id="empireMood" class="game-badge">Open</span>
+                </header>
+                <div id="empireBuildList" class="build-list"></div>
+              </aside>
+            </div>
+          </section>
+        </section>
+
+        <section id="onboarding" class="view">
+          <div class="page-header">
+            <div>
+              <p class="eyebrow">Income and outgoings</p>
+              <h2>Guided onboarding</h2>
+            </div>
+          </div>
+
+          <div class="onboarding-stage">
+            <section class="advisor-panel" aria-label="Guided onboarding advisor">
+              <div class="advisor-topline">
+                <div class="advisor-avatar" aria-hidden="true">
+                  <div class="advisor-head">
+                    <span class="advisor-eye left"></span>
+                    <span class="advisor-eye right"></span>
+                    <span class="advisor-smile"></span>
+                  </div>
+                  <div class="advisor-body">
+                    <span class="advisor-tie"></span>
+                  </div>
+                  <div class="advisor-clipboard"></div>
+                </div>
+                <div class="advisor-copy">
+                  <p class="eyebrow">The Advisor</p>
+                  <h3 id="advisorStageTitle">Main gate</h3>
+                  <p id="advisorPrompt">Let us get your money setup open. Rough answers are fine.</p>
+                </div>
+              </div>
+
+              <div id="advisorMessages" class="advisor-messages"></div>
+              <div id="advisorQuickReplies" class="quick-replies"></div>
+              <form id="advisorForm" class="advisor-form">
+                <input id="advisorInput" placeholder="Type naturally, for example: wages 1800 monthly">
+                <button class="primary-button" type="submit">Send</button>
+              </form>
+            </section>
+
+            <aside class="onboarding-summary" aria-label="Onboarding summary">
+              <div class="setup-map">
+                <div class="setup-stop active" data-step-dot="goal">
+                  <span></span>
+                  <strong>Main gate</strong>
+                </div>
+                <div class="setup-stop" data-step-dot="income">
+                  <span></span>
+                  <strong>Income booth</strong>
+                </div>
+                <div class="setup-stop" data-step-dot="expenses">
+                  <span></span>
+                  <strong>Bills boulevard</strong>
+                </div>
+                <div class="setup-stop" data-step-dot="debts">
+                  <span></span>
+                  <strong>Debt desk</strong>
+                </div>
+                <div class="setup-stop" data-step-dot="review">
+                  <span></span>
+                  <strong>Plan station</strong>
+                </div>
+              </div>
+              <div class="captured-panel">
+                <h3>Captured so far</h3>
+                <dl>
+                  <div>
+                    <dt>Goal</dt>
+                    <dd id="capturedGoal">Not set</dd>
+                  </div>
+                  <div>
+                    <dt>Income</dt>
+                    <dd id="capturedIncome">GBP 0.00</dd>
+                  </div>
+                  <div>
+                    <dt>Outgoings</dt>
+                    <dd id="capturedExpenses">GBP 0.00</dd>
+                  </div>
+                  <div>
+                    <dt>Debts</dt>
+                    <dd id="capturedDebts">GBP 0.00</dd>
+                  </div>
+                </dl>
+              </div>
+            </aside>
+          </div>
+
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">Manual backup</p>
+              <h3>Edit income and outgoings</h3>
+            </div>
+          </div>
+
+          <form id="financeForm" class="entry-form">
+            <input type="hidden" id="financeId">
+            <label>Type
+              <select id="financeType" required>
+                <option value="income">Income</option>
+                <option value="expense">Outgoing</option>
+              </select>
+            </label>
+            <label>Category
+              <input id="financeCategory" required placeholder="Salary, rent, utilities">
+            </label>
+            <label>Name
+              <input id="financeName" required placeholder="Main wage, mortgage">
+            </label>
+            <label>Amount
+              <input id="financeAmount" required type="number" min="0" step="0.01">
+            </label>
+            <label>Frequency
+              <select id="financeFrequency">
+                <option value="monthly">Monthly</option>
+                <option value="weekly">Weekly</option>
+                <option value="fortnightly">Fortnightly</option>
+                <option value="yearly">Yearly</option>
+              </select>
+            </label>
+            <label>Notes
+              <input id="financeNotes" placeholder="Optional">
+            </label>
+            <div class="form-actions">
+              <button class="primary-button" type="submit">Save entry</button>
+              <button class="ghost-button" type="button" id="clearFinanceForm">Clear</button>
+            </div>
+          </form>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Type</th>
+                  <th>Category</th>
+                  <th>Name</th>
+                  <th>Amount</th>
+                  <th>Frequency</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="financeTable"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="debts" class="view">
+          <div class="page-header">
+            <div>
+              <p class="eyebrow">Debt payments</p>
+              <h2>Debts</h2>
+            </div>
+            <button id="addDebtButton" class="primary-button" type="button">Add a debt</button>
+          </div>
+
+          <div class="metric-grid debt-metrics">
+            <div class="metric">
+              <span>Total debt</span>
+              <strong id="debtTotal">GBP 0.00</strong>
+            </div>
+            <div class="metric">
+              <span>Minimum payments</span>
+              <strong id="debtMinimums">GBP 0.00</strong>
+            </div>
+            <div class="metric">
+              <span>Debt accounts</span>
+              <strong id="debtCount">0</strong>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Debt</th>
+                  <th>Reference</th>
+                  <th>Balance</th>
+                  <th>Payment amount</th>
+                  <th>APR</th>
+                  <th>Status</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="debtsTable"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="bills" class="view">
+          <div class="page-header">
+            <div>
+              <p class="eyebrow">Bill intake</p>
+              <h2>Upload and scan bills</h2>
+            </div>
+          </div>
+          <form id="billForm" class="upload-band">
+            <input id="billFile" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp" required>
+            <button class="primary-button" type="submit">Add a bill</button>
+          </form>
+          <div id="billResult" class="notice"></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Creditor</th>
+                  <th>File</th>
+                  <th>Due date</th>
+                  <th>Amount</th>
+                  <th>Reference</th>
+                </tr>
+              </thead>
+              <tbody id="billsTable"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="creditors" class="view">
+          <div class="page-header">
+            <div>
+              <p class="eyebrow">Payment plans</p>
+              <h2>Creditors</h2>
+            </div>
+            <button id="showManualBillForm" class="primary-button" type="button">Add manual bill</button>
+          </div>
+          <form id="creditorForm" class="entry-form">
+            <input type="hidden" id="creditorId">
+            <label>Name <input id="creditorName" required></label>
+            <label>Email <input id="creditorEmail" type="email"></label>
+            <label>Reference <input id="creditorReference"></label>
+            <label>Balance <input id="creditorBalance" type="number" min="0" step="0.01"></label>
+            <label>Minimum payment <input id="creditorMinimum" type="number" min="0" step="0.01"></label>
+            <label>APR <input id="creditorApr" type="number" min="0" step="0.01"></label>
+            <div class="form-actions">
+              <button class="primary-button" type="submit">Save creditor</button>
+              <button class="ghost-button" type="button" id="clearCreditorForm">Clear</button>
+            </div>
+          </form>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Email</th>
+                  <th>Reference</th>
+                  <th>Balance</th>
+                  <th>Minimum</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="creditorsTable"></tbody>
+            </table>
+          </div>
+          <form id="manualBillForm" class="entry-form manual-bill-form hidden">
+            <input type="hidden" id="manualSourceCreditor">
+            <label>Use creditor
+              <select id="manualCreditorSelect">
+                <option value="">New creditor</option>
+              </select>
+            </label>
+            <label>Creditor name <input id="manualCreditorName" required></label>
+            <label>Email <input id="manualCreditorEmail" type="email"></label>
+            <label>Reference <input id="manualReference" required placeholder="Account or agreement ref"></label>
+            <label>Balance <input id="manualBalance" type="number" min="0" step="0.01" required></label>
+            <label>Minimum payment <input id="manualMinimum" type="number" min="0" step="0.01"></label>
+            <label>Amount due now <input id="manualAmountDue" type="number" min="0" step="0.01"></label>
+            <label>Due date <input id="manualDueDate" type="date"></label>
+            <label>APR <input id="manualApr" type="number" min="0" step="0.01"></label>
+            <label>Notes <input id="manualNotes" placeholder="Optional"></label>
+            <div class="form-actions">
+              <button class="primary-button" type="submit">Save manual bill</button>
+              <button class="ghost-button" type="button" id="cancelManualBill">Cancel</button>
+            </div>
+          </form>
+        </section>
+
+        <section id="emails" class="view">
+          <div class="page-header">
+            <div>
+              <p class="eyebrow">Creditor negotiation</p>
+              <h2>Email drafts</h2>
+            </div>
+          </div>
+          <form id="draftForm" class="entry-form compact">
+            <label>Creditor <select id="draftCreditor" required></select></label>
+            <label>Offer per month <input id="draftPayment" type="number" min="0" step="0.01"></label>
+            <button class="primary-button" type="submit">Create draft</button>
+          </form>
+          <div id="draftList" class="draft-list"></div>
+        </section>
+
+        <section id="audits" class="view">
+          <div class="page-header">
+            <div>
+              <p class="eyebrow">Monthly check-in</p>
+              <h2>Audits</h2>
+            </div>
+            <button id="auditButton" class="primary-button">Run monthly audit</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Month</th>
+                  <th>Income</th>
+                  <th>Outgoings</th>
+                  <th>Minimum debts</th>
+                  <th>Surplus</th>
+                </tr>
+              </thead>
+              <tbody id="auditsTable"></tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <button id="chatToggle" class="chat-toggle">Chat</button>
+    <section id="chatPanel" class="chat-panel" aria-label="AI chat">
+      <header>
+        <strong>Finance assistant</strong>
+        <button id="chatClose" class="icon-button">x</button>
+      </header>
+      <div id="chatMessages" class="chat-messages"></div>
+      <form id="chatForm" class="chat-form">
+        <input id="chatInput" placeholder="Ask about affordability or payment plans">
+        <button type="submit">Send</button>
+      </form>
+    </section>
+
+    <section id="debtPlanModal" class="modal-backdrop hidden" aria-label="Debt payment plan">
+      <form id="debtPlanForm" class="plan-modal">
+        <input type="hidden" id="planCreditorId">
+        <header>
+          <div>
+            <p class="eyebrow">Debt office</p>
+            <h3 id="planCreditorName">Payment plan</h3>
+          </div>
+          <button id="closePlanModal" class="icon-button" type="button">x</button>
+        </header>
+        <div class="plan-stats">
+          <div>
+            <span>Balance</span>
+            <strong id="planBalance">GBP 0.00</strong>
+          </div>
+          <div>
+            <span>APR</span>
+            <strong id="planApr">Not set</strong>
+          </div>
+        </div>
+        <label>Monthly payment plan
+          <input id="planPayment" type="number" min="0" step="0.01" required>
+        </label>
+        <p id="planHint" class="plan-hint">Assign a plan and a banker will carry it from the bank to this debt office.</p>
+        <div class="form-actions">
+          <button class="primary-button" type="submit">Assign plan</button>
+          <button class="ghost-button" type="button" id="clearPlanPayment">Clear plan</button>
+        </div>
+      </form>
+    </section>
+
+    <section id="financeEditModal" class="modal-backdrop hidden" aria-label="Edit finance entry">
+      <form id="financeEditForm" class="plan-modal finance-modal">
+        <input type="hidden" id="editFinanceId">
+        <header>
+          <div>
+            <p class="eyebrow" id="editFinanceEyebrow">Finance entry</p>
+            <h3 id="editFinanceTitle">Edit entry</h3>
+          </div>
+          <button id="closeFinanceModal" class="icon-button" type="button">x</button>
+        </header>
+        <div class="finance-modal-grid">
+          <label>Type
+            <select id="editFinanceType" required>
+              <option value="income">Income</option>
+              <option value="expense">Outgoing</option>
+            </select>
+          </label>
+          <label>Category
+            <input id="editFinanceCategory" required>
+          </label>
+          <label>Name
+            <input id="editFinanceName" required>
+          </label>
+          <label>Amount
+            <input id="editFinanceAmount" required type="number" min="0" step="0.01">
+          </label>
+          <label>Frequency
+            <select id="editFinanceFrequency">
+              <option value="monthly">Monthly</option>
+              <option value="weekly">Weekly</option>
+              <option value="fortnightly">Fortnightly</option>
+              <option value="yearly">Yearly</option>
+            </select>
+          </label>
+          <label>Notes
+            <input id="editFinanceNotes" placeholder="Optional">
+          </label>
+        </div>
+        <div class="form-actions">
+          <button class="primary-button" type="submit">Save entry</button>
+          <button class="ghost-button" type="button" id="cancelFinanceEdit">Cancel</button>
+        </div>
+      </form>
+    </section>
+
+    <script src="/app.js?v=income-mute"></script>
+  </body>
+</html>

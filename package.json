@@ -1,0 +1,22 @@
+{
+  "name": "our-money-guy",
+  "version": "1.0.0",
+  "description": "Local AI assistant for bill intake, affordability checks, creditor payment plan drafts, and finance tracking.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "model:pull:gemma": "node-llama-cpp pull --dir ./models --filename gemma-4-E4B-it-Q4_K_M.gguf --url hf:ggml-org/gemma-4-E4B-it-GGUF:Q4_K_M"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "multer": "^2.0.2",
+    "node-llama-cpp": "^3.18.1",
+    "nodemailer": "^8.0.6",
+    "openai": "^4.85.4",
+    "pdf-parse": "^1.1.1",
+    "sql.js": "^1.12.0"
+  }
+}
