@@ -13,9 +13,9 @@ const OpenAI = require("openai");
 const app = express();
 const port = Number(process.env.PORT || 3000);
 const root = __dirname;
-const dataDir = path.join(root, "data");
-const uploadDir = path.join(root, "uploads");
-const modelDir = path.join(root, "models");
+const dataDir = process.env.OMG_DATA_DIR || path.join(root, "data");
+const uploadDir = process.env.OMG_UPLOAD_DIR || path.join(root, "uploads");
+const modelDir = process.env.OMG_MODEL_DIR || path.join(root, "models");
 
 fs.mkdirSync(dataDir, { recursive: true });
 fs.mkdirSync(uploadDir, { recursive: true });
@@ -23,6 +23,7 @@ fs.mkdirSync(modelDir, { recursive: true });
 
 const dbPath = path.join(dataDir, "our-money-guy.sqlite");
 let db;
+let httpServer;
 
 function saveDb() {
   fs.writeFileSync(dbPath, Buffer.from(db.export()));
@@ -70,6 +71,11 @@ CREATE TABLE IF NOT EXISTS finance_entries (
   name TEXT NOT NULL,
   amount REAL NOT NULL,
   frequency TEXT NOT NULL DEFAULT 'monthly',
+  payment_schedule TEXT NOT NULL DEFAULT 'unscheduled',
+  payment_day INTEGER,
+  payment_interval_weeks INTEGER,
+  next_payment_date TEXT,
+  sprite_key TEXT,
   notes TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -83,6 +89,10 @@ CREATE TABLE IF NOT EXISTS creditors (
   account_reference TEXT,
   balance REAL NOT NULL DEFAULT 0,
   minimum_payment REAL NOT NULL DEFAULT 0,
+  payment_schedule TEXT NOT NULL DEFAULT 'unscheduled',
+  payment_day INTEGER,
+  payment_interval_weeks INTEGER,
+  next_payment_date TEXT,
   apr REAL,
   status TEXT NOT NULL DEFAULT 'active',
   notes TEXT,
@@ -130,8 +140,51 @@ CREATE TABLE IF NOT EXISTS monthly_audits (
   notes TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS savings_radar_checks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  category TEXT NOT NULL,
+  source TEXT NOT NULL,
+  status TEXT NOT NULL,
+  request_json TEXT,
+  response_json TEXT,
+  error TEXT,
+  checked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS savings_recommendations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  category TEXT NOT NULL,
+  source TEXT NOT NULL,
+  provider_name TEXT NOT NULL,
+  plan_name TEXT NOT NULL,
+  current_monthly REAL,
+  estimated_monthly REAL,
+  annual_saving REAL,
+  confidence TEXT NOT NULL DEFAULT 'medium',
+  caveats TEXT,
+  source_url TEXT,
+  action_url TEXT,
+  status TEXT NOT NULL DEFAULT 'active',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 `);
+  ensureColumn("finance_entries", "payment_schedule", "TEXT NOT NULL DEFAULT 'unscheduled'");
+  ensureColumn("finance_entries", "payment_day", "INTEGER");
+  ensureColumn("finance_entries", "payment_interval_weeks", "INTEGER");
+  ensureColumn("finance_entries", "next_payment_date", "TEXT");
+  ensureColumn("finance_entries", "sprite_key", "TEXT");
+  ensureColumn("creditors", "payment_schedule", "TEXT NOT NULL DEFAULT 'unscheduled'");
+  ensureColumn("creditors", "payment_day", "INTEGER");
+  ensureColumn("creditors", "payment_interval_weeks", "INTEGER");
+  ensureColumn("creditors", "next_payment_date", "TEXT");
   saveDb();
+}
+
+function ensureColumn(table, column, definition) {
+  const columns = query(`PRAGMA table_info(${table})`).all().map((item) => item.name);
+  if (!columns.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
 }
 
 const upload = multer({
@@ -148,7 +201,7 @@ app.use(express.json({ limit: "2mb" }));
 app.use(express.static(path.join(root, "public")));
 
 const requestedLlmProvider = String(process.env.LLM_PROVIDER || "").trim().toLowerCase();
-const localGgufModelPath = path.resolve(root, process.env.LOCAL_GGUF_MODEL_PATH || process.env.LLM_MODEL_PATH || path.join("models", "gemma-4-E4B-it-Q4_K_M.gguf"));
+const localGgufModelPath = path.resolve(root, process.env.LOCAL_GGUF_MODEL_PATH || process.env.LLM_MODEL_PATH || path.join("models", "gemma-3-4b-it-Q4_K_M.gguf"));
 const localGgufRequested = ["local", "local-gguf", "gguf", "node-llama-cpp"].includes(requestedLlmProvider);
 const localGgufConfigured = localGgufRequested && fs.existsSync(localGgufModelPath);
 const llmBaseUrl = localGgufRequested ? "" : (process.env.LLM_BASE_URL || process.env.OPENAI_BASE_URL || "");
@@ -159,7 +212,7 @@ const openAiClient = llmApiKey
       baseURL: llmBaseUrl || undefined
     })
   : null;
-const model = process.env.LLM_MODEL || process.env.OPENAI_MODEL || "google/gemma-4-e4b";
+const model = process.env.LLM_MODEL || process.env.OPENAI_MODEL || "gemma-3-4b-it-Q4_K_M";
 const llm = localGgufConfigured
   ? { provider: "local-gguf" }
   : openAiClient
@@ -172,8 +225,44 @@ function toMonthly(amount, frequency) {
   const value = Number(amount || 0);
   if (frequency === "weekly") return value * 52 / 12;
   if (frequency === "fortnightly") return value * 26 / 12;
+  if (frequency === "four_weekly") return value * 13 / 12;
   if (frequency === "yearly") return value / 12;
   return value;
+}
+
+function paymentToMonthly(amount, paymentSchedule, intervalWeeks) {
+  const value = Number(amount || 0);
+  const weeks = Number(intervalWeeks || 0);
+  if (paymentSchedule === "interval_weeks" && weeks > 0) return value * 52 / weeks / 12;
+  return value;
+}
+
+function normalisePaymentSchedule(body = {}) {
+  const schedule = ["monthly_day", "interval_weeks"].includes(body.payment_schedule)
+    ? body.payment_schedule
+    : "unscheduled";
+  const day = Number(body.payment_day || 0);
+  const weeks = Number(body.payment_interval_weeks || 0);
+  return {
+    payment_schedule: schedule,
+    payment_day: schedule === "monthly_day" && day >= 1 && day <= 31 ? day : null,
+    payment_interval_weeks: schedule === "interval_weeks" && weeks >= 1 && weeks <= 52 ? weeks : null,
+    next_payment_date: schedule === "interval_weeks" && body.next_payment_date ? String(body.next_payment_date) : null
+  };
+}
+
+function normaliseOfficeSprite(value) {
+  const key = String(value || "").trim();
+  return [
+    "entertainment",
+    "groceries",
+    "transport",
+    "housing",
+    "health",
+    "local-tax",
+    "utilities",
+    "communications"
+  ].includes(key) ? key : null;
 }
 
 function getFinanceSnapshot() {
@@ -185,7 +274,10 @@ function getFinanceSnapshot() {
   const expenseTotal = entries
     .filter((entry) => entry.type === "expense")
     .reduce((sum, entry) => sum + toMonthly(entry.amount, entry.frequency), 0);
-  const minimumDebtPayments = creditors.reduce((sum, creditor) => sum + Number(creditor.minimum_payment || 0), 0);
+  const unpaidCreditors = creditors.filter((creditor) => Number(creditor.balance || 0) > 0);
+  const minimumDebtPayments = unpaidCreditors.reduce((sum, creditor) => {
+    return sum + paymentToMonthly(creditor.minimum_payment, creditor.payment_schedule, creditor.payment_interval_weeks);
+  }, 0);
   const totalDebt = creditors.reduce((sum, creditor) => sum + Number(creditor.balance || 0), 0);
   const surplus = incomeTotal - expenseTotal - minimumDebtPayments;
   const suggestedPlanBudget = Math.max(0, surplus * 0.75);
@@ -204,6 +296,270 @@ function getFinanceSnapshot() {
 
 function moneyValue(value) {
   return Number(Number(value || 0).toFixed(2));
+}
+
+const radarCategories = [
+  {
+    key: "energy",
+    label: "Energy",
+    source: "switchcraft",
+    match: /energy|electric|electricity|gas|power|octopus|british gas|e\.?on|edf|ovo|scottish power|utility warehouse/i
+  },
+  {
+    key: "broadband",
+    label: "Broadband",
+    source: "pending",
+    match: /broadband|internet|wifi|wi-fi|virgin media|bt|sky|talktalk|plusnet|vodafone/i
+  },
+  {
+    key: "mobile",
+    label: "Mobile",
+    source: "pending",
+    match: /mobile|phone|sim|ee|o2|three|giffgaff|voxi|lebara|id mobile/i
+  },
+  {
+    key: "subscriptions",
+    label: "Subscriptions",
+    source: "pending",
+    match: /subscription|streaming|netflix|spotify|disney|prime|now tv|apple tv|paramount/i
+  },
+  {
+    key: "insurance",
+    label: "Insurance",
+    source: "pending",
+    match: /insurance|cover|policy|car insurance|home insurance|contents/i
+  }
+];
+
+function latestRadarCheck(category) {
+  return query(`
+    SELECT * FROM savings_radar_checks
+    WHERE category = ?
+    ORDER BY checked_at DESC, id DESC
+    LIMIT 1
+  `).get(category);
+}
+
+function activeRadarRecommendations(category) {
+  return query(`
+    SELECT * FROM savings_recommendations
+    WHERE category = ? AND status = 'active'
+    ORDER BY annual_saving DESC, updated_at DESC
+  `).all(category);
+}
+
+function matchingExpenses(category) {
+  const radar = radarCategories.find((item) => item.key === category);
+  if (!radar) return [];
+  return query("SELECT * FROM finance_entries WHERE type = 'expense' ORDER BY category, name").all()
+    .filter((entry) => radar.match.test(`${entry.category} ${entry.name} ${entry.notes || ""}`));
+}
+
+function currentMonthlyForCategory(category) {
+  return matchingExpenses(category).reduce((sum, entry) => sum + toMonthly(entry.amount, entry.frequency), 0);
+}
+
+function getSwitchcraftConfig() {
+  return {
+    configured: Boolean(process.env.SWITCHCRAFT_ENERGY_API_KEY && process.env.SWITCHCRAFT_ENERGY_QUOTES_URL),
+    quotesUrl: process.env.SWITCHCRAFT_ENERGY_QUOTES_URL || "",
+    apiKey: process.env.SWITCHCRAFT_ENERGY_API_KEY || "",
+    partnerId: process.env.SWITCHCRAFT_PARTNER_ID || "",
+    sourceUrl: "https://swc-api.switchcraft.co.uk/energy-api/api-docs/openapi/index.html"
+  };
+}
+
+function buildEnergyQuoteRequest(body = {}) {
+  const currentMonthly = currentMonthlyForCategory("energy");
+  return {
+    postcode: body.postcode || process.env.SAVINGS_RADAR_POSTCODE || "",
+    addressId: body.addressId || body.address_id || "",
+    currentSupplier: body.currentSupplier || body.current_supplier || "",
+    currentTariff: body.currentTariff || body.current_tariff || "",
+    currentMonthlySpend: currentMonthly || Number(body.currentMonthlySpend || body.current_monthly_spend || 0),
+    electricityKwh: Number(body.electricityKwh || body.electricity_kwh || 0) || null,
+    gasKwh: Number(body.gasKwh || body.gas_kwh || 0) || null
+  };
+}
+
+function findOfferArray(payload) {
+  if (Array.isArray(payload)) return payload;
+  if (!payload || typeof payload !== "object") return [];
+  for (const key of ["offers", "plans", "tariffs", "results", "quotes", "data"]) {
+    if (Array.isArray(payload[key])) return payload[key];
+  }
+  for (const value of Object.values(payload)) {
+    const nested = findOfferArray(value);
+    if (nested.length) return nested;
+  }
+  return [];
+}
+
+function numberFromFields(item, fields) {
+  for (const field of fields) {
+    const value = field.split(".").reduce((current, part) => current?.[part], item);
+    const numeric = Number(value);
+    if (Number.isFinite(numeric) && numeric > 0) return numeric;
+  }
+  return 0;
+}
+
+function textFromFields(item, fields, fallback = "") {
+  for (const field of fields) {
+    const value = field.split(".").reduce((current, part) => current?.[part], item);
+    if (value) return String(value);
+  }
+  return fallback;
+}
+
+function normaliseSwitchcraftOffers(payload, currentMonthly) {
+  return findOfferArray(payload).map((item) => {
+    const monthly = numberFromFields(item, [
+      "monthlyCost",
+      "monthly_cost",
+      "estimatedMonthly",
+      "estimated_monthly",
+      "projectedMonthlyCost",
+      "projected_monthly_cost",
+      "cost.monthly",
+      "quote.monthlyCost"
+    ]);
+    const annual = numberFromFields(item, [
+      "annualCost",
+      "annual_cost",
+      "estimatedAnnual",
+      "estimated_annual",
+      "projectedAnnualCost",
+      "projected_annual_cost",
+      "cost.annual",
+      "quote.annualCost"
+    ]);
+    const estimatedMonthly = monthly || (annual ? annual / 12 : 0);
+    const annualSaving = currentMonthly && estimatedMonthly
+      ? (currentMonthly - estimatedMonthly) * 12
+      : numberFromFields(item, ["annualSaving", "annual_saving", "saving", "savings.annual"]);
+    return {
+      providerName: textFromFields(item, ["providerName", "provider_name", "supplierName", "supplier_name", "supplier", "provider"], "Energy supplier"),
+      planName: textFromFields(item, ["planName", "plan_name", "tariffName", "tariff_name", "name"], "Energy tariff"),
+      estimatedMonthly,
+      annualSaving,
+      confidence: textFromFields(item, ["confidence"], currentMonthly && estimatedMonthly ? "high" : "medium"),
+      caveats: textFromFields(item, ["caveats", "notes", "terms", "description"], ""),
+      sourceUrl: textFromFields(item, ["sourceUrl", "source_url", "url"], getSwitchcraftConfig().sourceUrl),
+      actionUrl: textFromFields(item, ["actionUrl", "action_url", "switchUrl", "switch_url", "applyUrl", "apply_url"], "")
+    };
+  }).filter((offer) => offer.estimatedMonthly > 0 || offer.annualSaving > 0)
+    .filter((offer) => !currentMonthly || offer.estimatedMonthly <= 0 || offer.estimatedMonthly < currentMonthly)
+    .sort((a, b) => Number(b.annualSaving || 0) - Number(a.annualSaving || 0))
+    .slice(0, 8);
+}
+
+async function checkEnergyRadar(body = {}) {
+  const config = getSwitchcraftConfig();
+  const requestPayload = buildEnergyQuoteRequest(body);
+  if (!config.configured) {
+    const result = query(`
+      INSERT INTO savings_radar_checks (category, source, status, request_json, error)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(
+      "energy",
+      "switchcraft",
+      "needs_config",
+      JSON.stringify(requestPayload),
+      "Set SWITCHCRAFT_ENERGY_API_KEY and SWITCHCRAFT_ENERGY_QUOTES_URL to enable live energy quotes."
+    );
+    return query("SELECT * FROM savings_radar_checks WHERE id = ?").get(result.lastInsertRowid);
+  }
+
+  const response = await fetch(config.quotesUrl, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${config.apiKey}`,
+      "x-api-key": config.apiKey,
+      ...(config.partnerId ? { "x-partner-id": config.partnerId } : {})
+    },
+    body: JSON.stringify(requestPayload)
+  });
+  const text = await response.text();
+  let payload;
+  try {
+    payload = text ? JSON.parse(text) : {};
+  } catch {
+    payload = { raw: text };
+  }
+  if (!response.ok) {
+    const result = query(`
+      INSERT INTO savings_radar_checks (category, source, status, request_json, response_json, error)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run("energy", "switchcraft", "error", JSON.stringify(requestPayload), JSON.stringify(payload), `Switchcraft returned ${response.status}`);
+    return query("SELECT * FROM savings_radar_checks WHERE id = ?").get(result.lastInsertRowid);
+  }
+
+  const currentMonthly = currentMonthlyForCategory("energy") || Number(requestPayload.currentMonthlySpend || 0);
+  const offers = normaliseSwitchcraftOffers(payload, currentMonthly);
+  const check = query(`
+    INSERT INTO savings_radar_checks (category, source, status, request_json, response_json)
+    VALUES (?, ?, ?, ?, ?)
+  `).run("energy", "switchcraft", offers.length ? "offers_found" : "no_better_price", JSON.stringify(requestPayload), JSON.stringify(payload));
+
+  query("UPDATE savings_recommendations SET status = 'superseded', updated_at = CURRENT_TIMESTAMP WHERE category = ? AND source = ? AND status = 'active'")
+    .run("energy", "switchcraft");
+  offers.forEach((offer) => {
+    query(`
+      INSERT INTO savings_recommendations
+        (category, source, provider_name, plan_name, current_monthly, estimated_monthly, annual_saving, confidence, caveats, source_url, action_url, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      "energy",
+      "switchcraft",
+      offer.providerName,
+      offer.planName,
+      moneyValue(currentMonthly),
+      moneyValue(offer.estimatedMonthly),
+      moneyValue(offer.annualSaving),
+      offer.confidence,
+      offer.caveats,
+      offer.sourceUrl,
+      offer.actionUrl,
+      "active"
+    );
+  });
+  return query("SELECT * FROM savings_radar_checks WHERE id = ?").get(check.lastInsertRowid);
+}
+
+function savingsRadarPayload() {
+  const switchcraft = getSwitchcraftConfig();
+  const categories = radarCategories.map(({ match, ...category }) => {
+    const expenses = matchingExpenses(category.key);
+    const recommendations = activeRadarRecommendations(category.key);
+    const latestCheck = latestRadarCheck(category.key);
+    const currentMonthly = expenses.reduce((sum, entry) => sum + toMonthly(entry.amount, entry.frequency), 0);
+    return {
+      ...category,
+      currentMonthly: moneyValue(currentMonthly),
+      monitoredCount: expenses.length,
+      monitoredExpenses: expenses.map((entry) => ({
+        id: entry.id,
+        name: entry.name,
+        category: entry.category,
+        monthly: moneyValue(toMonthly(entry.amount, entry.frequency))
+      })),
+      status: recommendations.length ? "saving_found" : latestCheck?.status || (expenses.length ? "watching" : "needs_bill"),
+      latestCheck,
+      recommendations
+    };
+  });
+  return {
+    generatedAt: new Date().toISOString(),
+    providers: {
+      switchcraft: {
+        configured: switchcraft.configured,
+        sourceUrl: switchcraft.sourceUrl
+      }
+    },
+    categories
+  };
 }
 
 function actionSummary(action) {
@@ -344,10 +700,32 @@ function parseJsonFromModel(raw) {
 
 function normaliseFrequency(value) {
   const text = String(value || "").toLowerCase();
+  if (/every\s*4\s*weeks?|four[-\s]?weekly|4[-\s]?weekly/.test(text)) return "four_weekly";
   if (text.includes("week")) return "weekly";
   if (text.includes("fortnight") || text.includes("two week")) return "fortnightly";
   if (text.includes("year") || text.includes("annual")) return "yearly";
   return "monthly";
+}
+
+function extractPaymentSchedule(text) {
+  const value = String(text || "").toLowerCase();
+  const dayMatch = value.match(/\b(?:on|around|by|due(?:\s+on)?)\s+(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?\b/);
+  const intervalMatch = value.match(/\b(?:every|each)\s+(\d{1,2})\s+weeks?\b|four[-\s]?weekly|4[-\s]?weekly/);
+  const dateMatch = String(text || "").match(/\b(\d{4}-\d{2}-\d{2})\b/);
+  if (intervalMatch) {
+    return {
+      payment_schedule: "interval_weeks",
+      payment_interval_weeks: intervalMatch[1] ? Number(intervalMatch[1]) : 4,
+      next_payment_date: dateMatch?.[1] || null
+    };
+  }
+  if (dayMatch) {
+    return {
+      payment_schedule: "monthly_day",
+      payment_day: Number(dayMatch[1])
+    };
+  }
+  return {};
 }
 
 function guessEntryType(stage, text) {
@@ -404,7 +782,8 @@ function normaliseExtractedFinanceEntries(entries, stage, message) {
       category,
       name,
       amount,
-      frequency: normaliseFrequency(entry.frequency || message)
+      frequency: normaliseFrequency(entry.frequency || message),
+      ...normalisePaymentSchedule({ ...extractPaymentSchedule(message), ...entry })
     };
   });
 }
@@ -422,6 +801,7 @@ function fallbackOnboardingExtraction(stage, message) {
     name: inferEntryName(text, amount) || (type === "income" ? "Income" : "Outgoing"),
     amount,
     frequency,
+    ...normalisePaymentSchedule(extractPaymentSchedule(text)),
     notes: index > 0 ? "Check this amount was split correctly from onboarding." : "Added from onboarding advisor."
   }));
 
@@ -431,6 +811,7 @@ function fallbackOnboardingExtraction(stage, message) {
         name: text.replace(/(?:gbp|£)?\s*\d+(?:,\d{3})*(?:\.\d{1,2})?/gi, "").replace(/\s+/g, " ").trim().slice(0, 60) || "Creditor",
         balance: amounts[0],
         minimum_payment: amounts[1] || 0,
+        ...normalisePaymentSchedule(extractPaymentSchedule(text)),
         account_reference: null,
         notes: "Added from onboarding advisor."
       }]
@@ -512,7 +893,10 @@ async function getLocalLlmState() {
       });
       const jsonGrammar = await llama.getGrammarFor("json");
       return { llama, LlamaChatSession, llamaModel, context, jsonGrammar };
-    })();
+    })().catch((error) => {
+      localLlmStatePromise = undefined;
+      throw new Error(`Failed to load local GGUF model at ${localGgufModelPath}. The model file may be incompatible with this node-llama-cpp/llama.cpp build. Use the default Gemma 3 model or another supported GGUF. Original error: ${error.message || error}`);
+    });
   }
   return localLlmStatePromise;
 }
@@ -751,20 +1135,25 @@ app.get("/api/finance", (_req, res) => {
 
 app.post("/api/finance", (req, res) => {
   const { type, category, name, amount, frequency, notes } = req.body;
+  const schedule = normalisePaymentSchedule(req.body);
+  const spriteKey = type === "expense" ? normaliseOfficeSprite(req.body.sprite_key) : null;
   const result = query(`
-    INSERT INTO finance_entries (type, category, name, amount, frequency, notes)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `).run(type, category, name, Number(amount), frequency || "monthly", notes || null);
+    INSERT INTO finance_entries (type, category, name, amount, frequency, payment_schedule, payment_day, payment_interval_weeks, next_payment_date, sprite_key, notes)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(type, category, name, Number(amount), frequency || "monthly", schedule.payment_schedule, schedule.payment_day, schedule.payment_interval_weeks, schedule.next_payment_date, spriteKey, notes || null);
   res.status(201).json(query("SELECT * FROM finance_entries WHERE id = ?").get(result.lastInsertRowid));
 });
 
 app.put("/api/finance/:id", (req, res) => {
   const { type, category, name, amount, frequency, notes } = req.body;
+  const schedule = normalisePaymentSchedule(req.body);
+  const spriteKey = type === "expense" ? normaliseOfficeSprite(req.body.sprite_key) : null;
   query(`
     UPDATE finance_entries
-    SET type = ?, category = ?, name = ?, amount = ?, frequency = ?, notes = ?, updated_at = CURRENT_TIMESTAMP
+    SET type = ?, category = ?, name = ?, amount = ?, frequency = ?, payment_schedule = ?, payment_day = ?,
+        payment_interval_weeks = ?, next_payment_date = ?, sprite_key = ?, notes = ?, updated_at = CURRENT_TIMESTAMP
     WHERE id = ?
-  `).run(type, category, name, Number(amount), frequency || "monthly", notes || null, req.params.id);
+  `).run(type, category, name, Number(amount), frequency || "monthly", schedule.payment_schedule, schedule.payment_day, schedule.payment_interval_weeks, schedule.next_payment_date, spriteKey, notes || null, req.params.id);
   res.json(query("SELECT * FROM finance_entries WHERE id = ?").get(req.params.id));
 });
 
@@ -779,21 +1168,24 @@ app.get("/api/creditors", (_req, res) => {
 
 app.post("/api/creditors", (req, res) => {
   const { name, email, phone, account_reference, balance, minimum_payment, apr, status, notes } = req.body;
+  const schedule = normalisePaymentSchedule(req.body);
   const result = query(`
-    INSERT INTO creditors (name, email, phone, account_reference, balance, minimum_payment, apr, status, notes)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(name, email || null, phone || null, account_reference || null, Number(balance || 0), Number(minimum_payment || 0), parseNumber(apr), status || "active", notes || null);
+    INSERT INTO creditors (name, email, phone, account_reference, balance, minimum_payment, payment_schedule, payment_day, payment_interval_weeks, next_payment_date, apr, status, notes)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(name, email || null, phone || null, account_reference || null, Number(balance || 0), Number(minimum_payment || 0), schedule.payment_schedule, schedule.payment_day, schedule.payment_interval_weeks, schedule.next_payment_date, parseNumber(apr), status || "active", notes || null);
   res.status(201).json(query("SELECT * FROM creditors WHERE id = ?").get(result.lastInsertRowid));
 });
 
 app.put("/api/creditors/:id", (req, res) => {
   const { name, email, phone, account_reference, balance, minimum_payment, apr, status, notes } = req.body;
+  const schedule = normalisePaymentSchedule(req.body);
   query(`
     UPDATE creditors
     SET name = ?, email = ?, phone = ?, account_reference = ?, balance = ?, minimum_payment = ?,
+        payment_schedule = ?, payment_day = ?, payment_interval_weeks = ?, next_payment_date = ?,
         apr = ?, status = ?, notes = ?, updated_at = CURRENT_TIMESTAMP
     WHERE id = ?
-  `).run(name, email || null, phone || null, account_reference || null, Number(balance || 0), Number(minimum_payment || 0), parseNumber(apr), status || "active", notes || null, req.params.id);
+  `).run(name, email || null, phone || null, account_reference || null, Number(balance || 0), Number(minimum_payment || 0), schedule.payment_schedule, schedule.payment_day, schedule.payment_interval_weeks, schedule.next_payment_date, parseNumber(apr), status || "active", notes || null, req.params.id);
   res.json(query("SELECT * FROM creditors WHERE id = ?").get(req.params.id));
 });
 
@@ -861,6 +1253,7 @@ app.post("/api/manual-bills", (req, res) => {
   const reference = scalarText(account_reference);
   const debtBalance = Number(balance || amount_due || 0);
   const minimum = Number(minimum_payment || 0);
+  const schedule = normalisePaymentSchedule(req.body);
 
   const existing = reference
     ? query("SELECT * FROM creditors WHERE account_reference = ?").get(reference)
@@ -872,15 +1265,16 @@ app.post("/api/manual-bills", (req, res) => {
     query(`
       UPDATE creditors
       SET name = ?, email = COALESCE(?, email), phone = COALESCE(?, phone),
-          balance = ?, minimum_payment = ?, apr = ?, notes = COALESCE(?, notes),
+          balance = ?, minimum_payment = ?, payment_schedule = ?, payment_day = ?,
+          payment_interval_weeks = ?, next_payment_date = ?, apr = ?, notes = COALESCE(?, notes),
           updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
-    `).run(name, email, phone || null, debtBalance, minimum, parseNumber(apr), notes || null, creditorId);
+    `).run(name, email, phone || null, debtBalance, minimum, schedule.payment_schedule, schedule.payment_day, schedule.payment_interval_weeks, schedule.next_payment_date, parseNumber(apr), notes || null, creditorId);
   } else {
     creditorId = query(`
-      INSERT INTO creditors (name, email, phone, account_reference, balance, minimum_payment, apr, notes)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(name, email, phone || null, reference, debtBalance, minimum, parseNumber(apr), notes || null).lastInsertRowid;
+      INSERT INTO creditors (name, email, phone, account_reference, balance, minimum_payment, payment_schedule, payment_day, payment_interval_weeks, next_payment_date, apr, notes)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(name, email, phone || null, reference, debtBalance, minimum, schedule.payment_schedule, schedule.payment_day, schedule.payment_interval_weeks, schedule.next_payment_date, parseNumber(apr), notes || null).lastInsertRowid;
   }
 
   const result = query(`
@@ -903,6 +1297,10 @@ app.post("/api/manual-bills", (req, res) => {
       accountReference: reference,
       balance: debtBalance,
       minimumPayment: minimum,
+      paymentSchedule: schedule.payment_schedule,
+      paymentDay: schedule.payment_day,
+      paymentIntervalWeeks: schedule.payment_interval_weeks,
+      nextPaymentDate: schedule.next_payment_date,
       amountDue: Number(amount_due || debtBalance || 0)
     })
   );
@@ -925,6 +1323,41 @@ app.get("/api/bills", (_req, res) => {
 app.delete("/api/bills/:id", (req, res) => {
   query("DELETE FROM bills WHERE id = ?").run(req.params.id);
   res.status(204).end();
+});
+
+app.get("/api/savings-radar", (_req, res) => {
+  res.json(savingsRadarPayload());
+});
+
+app.post("/api/savings-radar/check/:category", async (req, res, next) => {
+  try {
+    const category = String(req.params.category || "").toLowerCase();
+    if (category !== "energy") {
+      const result = query(`
+        INSERT INTO savings_radar_checks (category, source, status, request_json, error)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(
+        category,
+        "pending",
+        "provider_needed",
+        JSON.stringify(req.body || {}),
+        "No live comparison provider is wired for this category yet."
+      );
+      return res.json({
+        check: query("SELECT * FROM savings_radar_checks WHERE id = ?").get(result.lastInsertRowid),
+        radar: savingsRadarPayload()
+      });
+    }
+    const check = await checkEnergyRadar(req.body || {});
+    res.json({ check, radar: savingsRadarPayload() });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/savings-radar/recommendations/:id/dismiss", (req, res) => {
+  query("UPDATE savings_recommendations SET status = 'dismissed', updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(req.params.id);
+  res.json(savingsRadarPayload());
 });
 
 app.post("/api/email-drafts", async (req, res, next) => {
@@ -1165,12 +1598,12 @@ app.post("/api/onboarding-advisor", async (req, res, next) => {
 Return strict JSON only with:
 {
   "intent": "add" | "skip" | "clarify" | "done",
-  "financeEntries": [{"type":"income"|"expense","category":"string","name":"string","amount":number,"frequency":"monthly"|"weekly"|"fortnightly"|"yearly","notes":"string"}],
-  "creditors": [{"name":"string","email":null,"account_reference":null,"balance":number,"minimum_payment":number,"apr":null,"notes":"string"}],
+  "financeEntries": [{"type":"income"|"expense","category":"string","name":"string","amount":number,"frequency":"monthly"|"weekly"|"fortnightly"|"four_weekly"|"yearly","payment_schedule":"unscheduled"|"monthly_day"|"interval_weeks","payment_day":number|null,"payment_interval_weeks":number|null,"next_payment_date":"YYYY-MM-DD"|null,"notes":"string"}],
+  "creditors": [{"name":"string","email":null,"account_reference":null,"balance":number,"minimum_payment":number,"payment_schedule":"unscheduled"|"monthly_day"|"interval_weeks","payment_day":number|null,"payment_interval_weeks":number|null,"next_payment_date":"YYYY-MM-DD"|null,"apr":null,"notes":"string"}],
   "reply": "one short advisor sentence",
   "confidence": number
 }
-Only extract data the user actually gave. For financeEntries, preserve the user's label as "name" and infer a broader "category" separately. Example: "test 100 pounds monthly" becomes name "test", category "General", amount 100, frequency "monthly". Never set both name and category to "Other" unless the user literally said Other. If a frequency is missing, use monthly. If the stage is debts, put balances and minimum payments in creditors rather than financeEntries.`
+Only extract data the user actually gave. For financeEntries, preserve the user's label as "name" and infer a broader "category" separately. Example: "test 100 pounds monthly" becomes name "test", category "General", amount 100, frequency "monthly". Use payment_schedule "monthly_day" for phrases like "on the 14th"; use "interval_weeks" for "every 4 weeks" and capture next_payment_date only if the user gives an actual date. Never set both name and category to "Other" unless the user literally said Other. If a frequency is missing, use monthly. If the stage is debts, put balances and minimum payments in creditors rather than financeEntries.`
         },
         {
           role: "user",
@@ -1231,13 +1664,46 @@ app.use((error, _req, res, _next) => {
   res.status(500).json({ error: error.message || "Something went wrong" });
 });
 
-initDatabase()
-  .then(() => {
-    app.listen(port, () => {
-      console.log(`Our Money Guy running at http://localhost:${port}`);
+async function startServer(options = {}) {
+  if (httpServer) return httpServer;
+  await initDatabase();
+  const listenPort = options.port ?? port;
+  const host = options.host;
+  return new Promise((resolve, reject) => {
+    httpServer = app.listen(listenPort, host, () => {
+      const address = httpServer.address();
+      const actualPort = typeof address === "object" ? address.port : listenPort;
+      console.log(`Our Money Guy running at http://localhost:${actualPort}`);
+      resolve(httpServer);
     });
-  })
-  .catch((error) => {
-    console.error(error);
-    process.exit(1);
+    httpServer.on("error", reject);
   });
+}
+
+function stopServer() {
+  if (!httpServer) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    httpServer.close((error) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+      httpServer = undefined;
+      resolve();
+    });
+  });
+}
+
+if (require.main === module) {
+  startServer()
+    .catch((error) => {
+      console.error(error);
+      process.exit(1);
+    });
+}
+
+module.exports = {
+  app,
+  startServer,
+  stopServer
+};

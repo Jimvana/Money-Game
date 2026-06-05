@@ -1,7 +1,35 @@
+# Dependencies
 node_modules/
+
+# Build and packaged app output
+dist/
+out/
+release/
+*.msi
+*.exe
+
+# Local configuration and secrets
 .env
+.env.*
+!.env.example
+
+# Local runtime data
 data/
 uploads/
-models/
 *.log
 *.pid
+
+# Local AI models and checkpoints
+models/
+*.gguf
+*.ggml
+*.bin
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+*.onnx
+
+# OS/editor noise
+.DS_Store
+Thumbs.db

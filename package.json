@@ -2,11 +2,15 @@
   "name": "our-money-guy",
   "version": "1.0.0",
   "description": "Local AI assistant for bill intake, affordability checks, creditor payment plan drafts, and finance tracking.",
-  "main": "server.js",
+  "author": "Our Money Guy",
+  "main": "electron-main.js",
   "scripts": {
     "start": "node server.js",
+    "desktop": "electron .",
+    "build:exe": "electron-builder --win dir",
+    "build:installer": "electron-builder --win msi",
     "dev": "node --watch server.js",
-    "model:pull:gemma": "node-llama-cpp pull --dir ./models --filename gemma-4-E4B-it-Q4_K_M.gguf --url hf:ggml-org/gemma-4-E4B-it-GGUF:Q4_K_M"
+    "model:pull:gemma": "node-llama-cpp pull --dir ./models --filename gemma-3-4b-it-Q4_K_M.gguf --url hf:ggml-org/gemma-3-4b-it-GGUF:Q4_K_M"
   },
   "dependencies": {
     "cors": "^2.8.5",
@@ -18,5 +22,47 @@
     "openai": "^4.85.4",
     "pdf-parse": "^1.1.1",
     "sql.js": "^1.12.0"
+  },
+  "devDependencies": {
+    "electron": "^42.3.2",
+    "electron-builder": "^26.8.1",
+    "png-to-ico": "^3.0.1"
+  },
+  "build": {
+    "appId": "com.ourmoneyguy.app",
+    "productName": "Our Money Guy",
+    "asar": false,
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "electron-main.js",
+      "server.js",
+      "package.json",
+      "public/**/*",
+      "node_modules/**/*",
+      "!data/**/*",
+      "!uploads/**/*",
+      "!models/**/*",
+      "!.env",
+      "!*.log",
+      "!*.pid"
+    ],
+    "win": {
+      "target": [
+        "dir",
+        "msi"
+      ],
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false
+    },
+    "msi": {
+      "oneClick": false,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Our Money Guy",
+      "artifactName": "Our Money Guy Setup ${version}.msi"
+    }
   }
 }
